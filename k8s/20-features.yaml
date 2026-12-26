@@ -1,0 +1,64 @@
+# Disposable classroom data only. Replace the sample credential in real environments.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: inference-db
+type: Opaque
+stringData:
+  username: default
+  password: iris-demo-local-only
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: features
+spec:
+  selector: {app: features}
+  ports:
+    - port: 6379
+      targetPort: 6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: features
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: features}
+  template:
+    metadata:
+      labels: {app: features}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        fsGroup: 999
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: redis
+          image: redis:7.4.2-alpine
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          env:
+            - name: REDISCLI_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: inference-db
+                  key: password
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              printf 'requirepass %s\n' "$REDISCLI_AUTH" | redis-server - --save "" --appendonly no
+          ports:
+            - containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["/bin/sh","-ec","redis-cli SET iris:sample '[-1,1,-1.3,-1.3]' NX >/dev/null && redis-cli PING | grep -q PONG"]
+            periodSeconds: 5
+            timeoutSeconds: 3
