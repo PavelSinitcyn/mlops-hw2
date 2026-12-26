@@ -1,0 +1,48 @@
+name: Build and verify both releases
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '*.py'
+      - '*.onnx'
+      - '*.c'
+      - 'requirements*.txt'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - '.github/workflows/images.yml'
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and check both images
+        run: |
+          for version in 1 2; do
+            docker build --provenance=false --platform linux/amd64 --build-arg MODEL_VERSION="$version" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t "iris:v$version" .
+            docker run --rm "iris:v$version" pip check
+            docker run -d --name iris --memory=256m -p 127.0.0.1:18080:8080 "iris:v$version"
+            trap 'docker logs iris; docker rm -f iris' EXIT
+            python3 check.py
+            curl -fsS http://127.0.0.1:18080/v2/models/iris | jq -e --arg v "$version" '.versions == [$v]'
+            docker rm -f iris
+            trap - EXIT
+          done
+      - name: Publish commit-specific tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for version in 1 2; do
+            image="ghcr.io/${GITHUB_REPOSITORY,,}:v$version-${GITHUB_SHA:0:12}"
+            docker tag "iris:v$version" "$image"
+            docker push --platform linux/amd64 "$image"
+            echo "$image" >> "$GITHUB_STEP_SUMMARY"
+          done
